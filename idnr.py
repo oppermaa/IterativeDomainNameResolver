@@ -57,16 +57,21 @@ def get_dns_record(udp_socket, domain:str, parent_server: str, record_type):
     
     # cache query, return
     if a.rtype == QTYPE.A or a.rtype == QTYPE.CNAME:
-      cache[domain].append(a)
+      cache[domain] = a
       return a
       
   # Parse the authority section #4
+  domain_list = list()
   for k in range(header.auth):
     auth = RR.parse(buff)
     print(f"Authority-{k} {repr(auth)}")
+    cache[domain].append(auth)
+    domain_list.append(auth)
       
   # Parse the additional section #5
-  domain_list = list()
+  if header.ar:
+    domain_list.clear()
+    cache[domain].clear()
   for k in range(header.ar):
     adr = RR.parse(buff)
     print(f"Additional-{k} {repr(adr)} Name: {adr.rname}")
@@ -129,11 +134,11 @@ def order_queries(domain_name):
   return queries
 
 
-def check_cache(domain_name, path):
+def cache_lookup(domain_name, path):
+  path.append(f"cache <-- queried for {domain_name}")
   if domain_name in cache.keys():
-    path.append(f"cache: queried for {domain_name}")
     return cache[domain_name]
-  return None
+  return [ROOT_SERVER]
 
 
 def lookup(domain_name, path, cname=None):
@@ -141,13 +146,23 @@ def lookup(domain_name, path, cname=None):
   domain_list = [ROOT_SERVER]
   return_value = list()
 
+  # check cache
+  for i in range(len(queries) - 1, -1, -1):
+    domain_list = cache_lookup(queries[i], path)
+    if not isinstance(domain_list, (list, str)) and domain_list.rtype == QTYPE.CNAME:
+      cname = domain_list.rdata
+      return lookup(str(cname).strip('.'), path, cname)
+    if domain_list != [ROOT_SERVER]:
+      queries = queries[i+1:]
+      break
+
   for name in queries:
     
     # try each domain
     for domain in domain_list:
 
       # if first query, else
-      if name == queries[0]:
+      if name.count('.') == 0:
         return_value = get_dns_record(sock, name, ROOT_SERVER, "NS")
         path.append(f"root server ({ROOT_SERVER}) <-- queried for {name}")
       else:
@@ -177,7 +192,7 @@ def print_summary(domain_name, path, domains, cname):
   print(f"\nFull Path for {domain_name}:")
   for step in path:
     print(step)
-  print(f"\n{domain_name} IPv4(s):")
+  print(f"\n{domain_name}:")
   if isinstance(domains, list):
     for domain in domains:
       print(f"{domain.rname}: {domain.rdata}")
@@ -206,7 +221,7 @@ if __name__ == '__main__':
       continue
      
     # check cache or query
-    path, domain_list, cname = lookup(domain_name, [])
+    path, domain_list, cname = lookup(domain_name.strip('.'), [])
 
     # output summary
     print_summary(domain_name, path, domain_list, cname)
